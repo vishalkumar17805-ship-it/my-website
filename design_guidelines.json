@@ -1,0 +1,80 @@
+{
+  "theme": "DARK",
+  "archetype": "7 (Electric & Neon)",
+  "brand": {
+    "name": "Cyber Vishal Academy",
+    "hindi_name": "साइबर विशाल एकेडमी",
+    "domain": "Cybersecurity & Education"
+  },
+  "typography": {
+    "primary_heading": "Orbitron",
+    "secondary_heading": "Rajdhani",
+    "body": "JetBrains Mono",
+    "rules": {
+      "headings": "Tracking-tight, uppercase for overlines. NEVER use Inter, Roboto, or standard sans. Apply font-black for massive impact or font-light for futuristic elegance.",
+      "body": "Loose leading, highly legible, monospace to fit the hacker/cyber vibe.",
+      "hierarchy": "H1 max text-5xl/6xl. Subheadings should use JetBrains Mono or Rajdhani."
+    }
+  },
+  "colors": {
+    "backgrounds": {
+      "main": "#050505",
+      "surface": "#0B0C10",
+      "card": "#11141A"
+    },
+    "text": {
+      "primary": "#FFFFFF",
+      "secondary": "#A0AAB8",
+      "muted": "#5C677D"
+    },
+    "accents": {
+      "cyan": "#00F0FF",
+      "green": "#00FF41",
+      "warning": "#FFB000",
+      "danger": "#FF003C"
+    }
+  },
+  "surface_strategies": {
+    "marketing": "The 'Tracing Beam' (Aceternity Look) for high-conversion feature cards. Glowing gradient lines that travel around container edges.",
+    "dashboard": "Retro-Futurism (Terminal Look): Deep black bg, neon borders (border-[#00FF41]/50), scanlines, subtle green/cyan drop shadows.",
+    "header": "Crystal Glassmorphism over dark mode, strict bottom border-white/10. bg-black/60 with backdrop-blur-xl."
+  },
+  "layout_spacing": {
+    "marketing": "Mode A: The Tetris Grid. Asymmetry, gap-8 to gap-12. Generous p-12 to p-24 padding.",
+    "dashboard": "Mode B: The Control Room Grid. Density, Data correlation, gap-4 to gap-6. Grid items must be direct children. Override stretch behavior with align-items: start where needed."
+  },
+  "components": {
+    "buttons": "Terminal-style buttons with sharp corners (rounded-none). Green/Cyan 1px solid borders, hover fills with bright glow effects (shadow-[0_0_15px_rgba(0,255,65,0.5)]).",
+    "cards": "Flat background, 1px subtle neon-tinted border, hover translates up with green/cyan glow shadow.",
+    "inputs": "Shadcn based. Deep dark bg, glowing focus ring `focus:ring-2 focus:ring-[#00FF41]`.",
+    "charts": "Recharts or Visx with transparent backgrounds, cyan/green high-contrast plot lines."
+  },
+  "animations": {
+    "hero": "TSParticles or React Three Fiber to render 3D falling matrix rain and glowing floating nodes. DO NOT USE static images for the hero background without particle effects over them.",
+    "interactions": "Hover states must explicitly set text color. Focus states must have higher contrast.",
+    "transitions": "Fast, snappy 'technical' transitions (0.15s ease-out). No soft bounces. Respect prefers-reduced-motion."
+  },
+  "data_testid_rules": "All interactive and key informational elements MUST include a `data-testid` attribute in kebab-case format (e.g., login-submit-button, course-enroll-cta).",
+  "media": {
+    "hero_cyber_matrix": {
+      "url": "https://static.prod-images.emergentagent.com/jobs/3e255ad6-7c42-4574-b638-71a8cfaac02b/images/dfe444894ba0cec3d9fdb13ae607a625ce57f66396084dd4336048a5580aa9e4.png",
+      "description": "3D futuristic abstract matrix particle network, glowing cyan and neon green nodes."
+    },
+    "cyber_security_lock": {
+      "url": "https://static.prod-images.emergentagent.com/jobs/3e255ad6-7c42-4574-b638-71a8cfaac02b/images/d980bce62fa76f7addd6ca4a64fbab7aa8e72614e5b0b7c4c01abd04b14c24b9.png",
+      "description": "Glowing neon green and cyan padlock made of digital code and circuit board traces."
+    },
+    "academy_training_room": {
+      "url": "https://static.prod-images.emergentagent.com/jobs/3e255ad6-7c42-4574-b638-71a8cfaac02b/images/7c127c85a0577138b99ec21c6d88517a70c81431816d5abf8da5182a85d70875.png",
+      "description": "High-tech futuristic classroom or training facility, dark ambiance."
+    }
+  },
+  "instructions_to_main_agent": [
+    "Use Orbitron for H1-H3 and JetBrains Mono for body and small labels. Install them via Google Fonts.",
+    "Implement 3D animated matrix particles on the hero section using tsparticles for a dynamic cyberpunk aesthetic.",
+    "Do not use generic SaaS blue or default rounded corners. Embrace sharp edges and cyberpunk terminal aesthetics.",
+    "Implement the Student Dashboard and Admin Panel using the 'Control Room Grid' (dense, highly functional, terminal-inspired layout).",
+    "Add 'data-testid' to every single interactive element (buttons, inputs, links, tabs) to ensure testability.",
+    "For Shadcn components, override the default Vercel aesthetic (rounded, grayscale) to match the dark neon terminal theme (sharp edges, #050505 bgs, #00FF41 or #00F0FF accents)."
+  ]
+}
