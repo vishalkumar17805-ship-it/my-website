@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import React, { useEffect, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { UserPlus } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
@@ -8,8 +8,14 @@ import { formatApiError } from "../lib/api";
 const Register = () => {
     const { register } = useAuth();
     const navigate = useNavigate();
-    const [form, setForm] = useState({ name: "", email: "", phone: "", password: "" });
+    const [params] = useSearchParams();
+    const [form, setForm] = useState({ name: "", email: "", phone: "", password: "", referred_by: "" });
     const [loading, setLoading] = useState(false);
+
+    useEffect(() => {
+        const ref = params.get("ref");
+        if (ref) setForm((f) => ({ ...f, referred_by: ref.toUpperCase() }));
+    }, [params]);
 
     const submit = async (e) => {
         e.preventDefault();
@@ -41,6 +47,7 @@ const Register = () => {
                     <input required type="email" placeholder="Email" className="cyber-input" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} data-testid="register-email-input" />
                     <input placeholder="Phone (optional)" className="cyber-input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} data-testid="register-phone-input" />
                     <input required type="password" placeholder="Password (min 6 chars)" className="cyber-input" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} data-testid="register-password-input" />
+                    <input placeholder="Referral code (optional)" className="cyber-input uppercase" value={form.referred_by} onChange={(e) => setForm({ ...form, referred_by: e.target.value.toUpperCase() })} data-testid="register-referral-input" />
                     <button disabled={loading} className="btn-cyber btn-cyber-cyan w-full justify-center" type="submit" data-testid="register-submit-btn">
                         {loading ? "Creating..." : "Initialize Account"}
                     </button>

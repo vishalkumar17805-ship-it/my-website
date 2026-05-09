@@ -38,7 +38,7 @@ api = APIRouter(prefix="/api")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=r"https?://.*",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -116,6 +116,7 @@ class RegisterIn(BaseModel):
     email: EmailStr
     password: str
     phone: Optional[str] = ""
+    referred_by: Optional[str] = ""  # referral code of inviter
 
 class LoginIn(BaseModel):
     email: EmailStr
@@ -161,8 +162,32 @@ class CheckoutIn(BaseModel):
     course_id: str
     origin_url: str
     use_crypto: bool = False
+    coupon_code: Optional[str] = ""
+    use_wallet: bool = False
 
 class RazorpayOrderIn(BaseModel):
+    course_id: str
+    coupon_code: Optional[str] = ""
+    use_wallet: bool = False
+
+class CouponIn(BaseModel):
+    code: str
+    type: str = "percent"  # percent | flat
+    value: float
+    max_uses: int = 0  # 0 = unlimited
+    course_id: Optional[str] = ""  # empty = applies to all
+    expires_at: Optional[str] = ""  # ISO date or empty
+
+class LiveClassIn(BaseModel):
+    course_id: str
+    title: str
+    description: str = ""
+    scheduled_at: str  # ISO datetime
+    duration_min: int = 60
+    join_url: str = ""  # if empty + zoom keys present, auto-create
+
+class CouponValidateIn(BaseModel):
+    code: str
     course_id: str
 
 class RazorpayVerifyIn(BaseModel):
@@ -211,6 +236,13 @@ async def register(body: RegisterIn, response: Response):
     if await db.users.find_one({"email": email}):
         raise HTTPException(400, "Email already registered")
     uid = str(uuid.uuid4())
+    referral_code = secrets.token_urlsafe(6).replace("_", "").replace("-", "").upper()[:8]
+    referred_by_code = (body.referred_by or "").strip().upper() or None
+    if referred_by_code:
+        # validate referrer exists
+        ref_user = await db.users.find_one({"referral_code": referred_by_code})
+        if not ref_user:
+            referred_by_code = None  # silently ignore invalid code
     doc = {
         "id": uid,
         "email": email,
@@ -218,6 +250,9 @@ async def register(body: RegisterIn, response: Response):
         "phone": body.phone or "",
         "role": "student",
         "password_hash": hash_password(body.password),
+        "referral_code": referral_code,
+        "referred_by": referred_by_code,
+        "wallet_credit": 0.0,
         "created_at": now_iso(),
     }
     await db.users.insert_one(doc)
@@ -256,6 +291,9 @@ async def logout(response: Response):
 
 @api.get("/auth/me")
 async def me(user: dict = Depends(get_current_user)):
+    # ensure newer fields exist
+    user.setdefault("referral_code", "")
+    user.setdefault("wallet_credit", 0.0)
     return user
 
 # -------- Courses --------
@@ -380,7 +418,7 @@ async def my_enrollments(user: dict = Depends(get_current_user)):
             out.append({**r, "course": c})
     return out
 
-async def ensure_enrollment(user_id: str, course_id: str, payment_id: str, method: str):
+async def ensure_enrollment(user_id: str, course_id: str, payment_id: str, method: str, amount_paid: float = 0.0, coupon_code: str = "", wallet_used: float = 0.0):
     existing = await db.enrollments.find_one({"user_id": user_id, "course_id": course_id})
     if existing:
         return
@@ -390,8 +428,118 @@ async def ensure_enrollment(user_id: str, course_id: str, payment_id: str, metho
         "course_id": course_id,
         "payment_id": payment_id,
         "method": method,
+        "amount_paid": amount_paid,
+        "coupon_code": coupon_code,
+        "wallet_used": wallet_used,
+        "completed": False,
+        "certificate_id": None,
         "created_at": now_iso(),
     })
+    # Deduct wallet used
+    if wallet_used > 0:
+        await db.users.update_one({"id": user_id}, {"$inc": {"wallet_credit": -wallet_used}})
+    # Increment coupon usage
+    if coupon_code:
+        await db.coupons.update_one({"code": coupon_code.upper()}, {"$inc": {"used_count": 1}})
+    # Referral credit (10% of amount paid in INR; if paid in USD, convert at 80)
+    user = await db.users.find_one({"id": user_id})
+    if user and user.get("referred_by") and amount_paid > 0:
+        ref = await db.users.find_one({"referral_code": user["referred_by"]})
+        if ref and ref["id"] != user_id:
+            credit = round(amount_paid * 0.10, 2)
+            await db.users.update_one({"id": ref["id"]}, {"$inc": {"wallet_credit": credit}})
+            await db.referral_earnings.insert_one({
+                "id": str(uuid.uuid4()),
+                "referrer_id": ref["id"],
+                "referred_user_id": user_id,
+                "course_id": course_id,
+                "amount": credit,
+                "created_at": now_iso(),
+            })
+
+async def compute_pricing(user: dict, course: dict, coupon_code: str, use_wallet: bool, currency: str = "inr"):
+    """Returns (final_amount, discount, wallet_used, coupon_applied_code)"""
+    base = float(course["price_usd"]) if currency == "usd" else float(course["price_inr"])
+    discount = 0.0
+    applied_code = ""
+    if coupon_code:
+        c = await db.coupons.find_one({"code": coupon_code.upper().strip()})
+        if c:
+            ok = True
+            if c.get("course_id") and c["course_id"] != course["id"]:
+                ok = False
+            if c.get("max_uses", 0) > 0 and c.get("used_count", 0) >= c["max_uses"]:
+                ok = False
+            if c.get("expires_at"):
+                try:
+                    if datetime.fromisoformat(c["expires_at"].replace("Z", "+00:00")) < datetime.now(timezone.utc):
+                        ok = False
+                except Exception:
+                    pass
+            if ok:
+                if c["type"] == "percent":
+                    discount = round(base * (float(c["value"]) / 100.0), 2)
+                else:
+                    # flat discount stored in INR; convert if needed
+                    flat = float(c["value"]) if currency == "inr" else float(c["value"]) / 80.0
+                    discount = round(min(flat, base), 2)
+                applied_code = c["code"]
+    wallet_used = 0.0
+    if use_wallet:
+        balance_inr = float(user.get("wallet_credit", 0))
+        # wallet stored in INR; convert for usd
+        balance = balance_inr if currency == "inr" else round(balance_inr / 80.0, 2)
+        wallet_used = round(min(balance, max(base - discount, 0)), 2)
+    final = round(max(base - discount - wallet_used, 0), 2)
+    return final, discount, wallet_used, applied_code
+
+# -------- Zoom (Server-to-Server OAuth) --------
+async def zoom_create_meeting(topic: str, start_iso: str, duration_min: int) -> Optional[dict]:
+    """Returns dict with join_url + meeting_id, or None if not configured / failed."""
+    acct = os.environ.get("ZOOM_ACCOUNT_ID", "").strip()
+    cid = os.environ.get("ZOOM_CLIENT_ID", "").strip()
+    cs = os.environ.get("ZOOM_CLIENT_SECRET", "").strip()
+    if not (acct and cid and cs):
+        return None
+    try:
+        import base64
+        import requests as _requests
+        creds = base64.b64encode(f"{cid}:{cs}".encode()).decode()
+        token_resp = await asyncio.to_thread(
+            _requests.post,
+            "https://zoom.us/oauth/token",
+            headers={"Authorization": f"Basic {creds}"},
+            data={"grant_type": "account_credentials", "account_id": acct},
+            timeout=10,
+        )
+        if token_resp.status_code != 200:
+            logger.error(f"zoom token err: {token_resp.text}")
+            return None
+        access = token_resp.json().get("access_token")
+        if not access:
+            return None
+        meet_resp = await asyncio.to_thread(
+            _requests.post,
+            "https://api.zoom.us/v2/users/me/meetings",
+            headers={"Authorization": f"Bearer {access}", "Content-Type": "application/json"},
+            json={
+                "topic": topic,
+                "type": 2,
+                "start_time": start_iso,
+                "duration": duration_min,
+                "timezone": "Asia/Kolkata",
+                "settings": {"join_before_host": False, "mute_upon_entry": True},
+            },
+            timeout=15,
+        )
+        if meet_resp.status_code not in (200, 201):
+            logger.error(f"zoom meet err: {meet_resp.text}")
+            return None
+        d = meet_resp.json()
+        return {"join_url": d.get("join_url"), "meeting_id": d.get("id"), "password": d.get("password", "")}
+    except Exception as e:
+        logger.error(f"zoom error: {e}")
+        return None
 
 # -------- Attendance --------
 @api.post("/admin/attendance")
@@ -400,6 +548,19 @@ async def mark_attendance(body: AttendanceIn, _: dict = Depends(require_admin)):
     doc["id"] = str(uuid.uuid4())
     doc["created_at"] = now_iso()
     await db.attendance.insert_one(doc)
+    # Auto-certificate when attendance ≥ 80%
+    enrollment = await db.enrollments.find_one({"user_id": body.student_id, "course_id": body.course_id})
+    if enrollment and not enrollment.get("completed"):
+        records = await db.attendance.find({"student_id": body.student_id, "course_id": body.course_id}).to_list(1000)
+        total = len(records)
+        present = sum(1 for r in records if r.get("status") == "present")
+        if total >= 5 and (present / total) * 100 >= 80:
+            cert_id = f"CVA-{uuid.uuid4().hex[:10].upper()}"
+            await db.enrollments.update_one(
+                {"id": enrollment["id"]},
+                {"$set": {"completed": True, "certificate_id": cert_id, "completed_at": now_iso()}},
+            )
+            return {"ok": True, "id": doc["id"], "certificate_issued": cert_id}
     return {"ok": True, "id": doc["id"]}
 
 @api.get("/admin/attendance")
@@ -494,7 +655,10 @@ async def stripe_status(session_id: str, request: Request):
     )
     # idempotent enroll
     if status.payment_status == "paid" and txn.get("payment_status") != "paid":
-        await ensure_enrollment(txn["user_id"], txn["course_id"], session_id, txn["method"])
+        await ensure_enrollment(
+            txn["user_id"], txn["course_id"], session_id, txn["method"],
+            float(txn.get("amount", 0)), txn.get("coupon_code", ""), float(txn.get("wallet_used", 0)),
+        )
     txn["payment_status"] = status.payment_status
     txn["status"] = status.status
     return txn
@@ -519,7 +683,10 @@ async def stripe_webhook(request: Request):
         txn = await db.payment_transactions.find_one({"session_id": evt.session_id})
         if txn and txn.get("payment_status") != "paid":
             await db.payment_transactions.update_one({"session_id": evt.session_id}, {"$set": {"payment_status": "paid", "status": "complete"}})
-            await ensure_enrollment(txn["user_id"], txn["course_id"], evt.session_id, txn.get("method", "stripe"))
+            await ensure_enrollment(
+                txn["user_id"], txn["course_id"], evt.session_id, txn.get("method", "stripe"),
+                float(txn.get("amount", 0)), txn.get("coupon_code", ""), float(txn.get("wallet_used", 0)),
+            )
     return {"ok": True}
 
 # -------- Razorpay --------
@@ -528,6 +695,12 @@ async def razorpay_order(body: RazorpayOrderIn, user: dict = Depends(get_current
     course = await db.courses.find_one({"id": body.course_id}, {"_id": 0})
     if not course:
         raise HTTPException(404, "Course not found")
+    amount, discount, wallet_used, coupon_used = await compute_pricing(user, course, body.coupon_code or "", body.use_wallet, "inr")
+    if amount <= 0:
+        # free enrollment
+        free_id = f"free_{uuid.uuid4().hex[:12]}"
+        await ensure_enrollment(user["id"], course["id"], free_id, "free", 0.0, coupon_used, wallet_used)
+        return {"order_id": free_id, "amount": 0, "currency": "INR", "key_id": "", "mock": True, "free": True, "discount": discount, "wallet_used": wallet_used}
     key_id = os.environ.get("RAZORPAY_KEY_ID", "")
     key_secret = os.environ.get("RAZORPAY_KEY_SECRET", "")
     if not key_id or "placeholder" in key_id:
@@ -538,19 +711,22 @@ async def razorpay_order(body: RazorpayOrderIn, user: dict = Depends(get_current
             "session_id": mock_id,
             "user_id": user["id"],
             "course_id": course["id"],
-            "amount": float(course["price_inr"]),
+            "amount": amount,
+            "discount": discount,
+            "wallet_used": wallet_used,
+            "coupon_code": coupon_used,
             "currency": "inr",
             "method": "razorpay_mock",
             "payment_status": "initiated",
             "status": "open",
             "created_at": now_iso(),
         })
-        return {"order_id": mock_id, "amount": int(course["price_inr"] * 100), "currency": "INR", "key_id": key_id, "mock": True}
+        return {"order_id": mock_id, "amount": int(amount * 100), "currency": "INR", "key_id": key_id, "mock": True, "discount": discount, "wallet_used": wallet_used}
     try:
         import razorpay
         rclient = razorpay.Client(auth=(key_id, key_secret))
         order = rclient.order.create({
-            "amount": int(course["price_inr"] * 100),
+            "amount": int(amount * 100),
             "currency": "INR",
             "receipt": f"course_{course['id'][:8]}_{user['id'][:8]}",
             "notes": {"course_id": course["id"], "user_id": user["id"]},
@@ -560,19 +736,26 @@ async def razorpay_order(body: RazorpayOrderIn, user: dict = Depends(get_current
             "session_id": order["id"],
             "user_id": user["id"],
             "course_id": course["id"],
-            "amount": float(course["price_inr"]),
+            "amount": amount,
+            "discount": discount,
+            "wallet_used": wallet_used,
+            "coupon_code": coupon_used,
             "currency": "inr",
             "method": "razorpay",
             "payment_status": "initiated",
             "status": "open",
             "created_at": now_iso(),
         })
-        return {"order_id": order["id"], "amount": order["amount"], "currency": order["currency"], "key_id": key_id, "mock": False}
+        return {"order_id": order["id"], "amount": order["amount"], "currency": order["currency"], "key_id": key_id, "mock": False, "discount": discount, "wallet_used": wallet_used}
     except Exception as e:
         raise HTTPException(500, f"Razorpay error: {e}")
 
 @api.post("/payments/razorpay/verify")
 async def razorpay_verify(body: RazorpayVerifyIn, user: dict = Depends(get_current_user)):
+    txn = await db.payment_transactions.find_one({"session_id": body.razorpay_order_id})
+    amount = float(txn.get("amount", 0)) if txn else 0.0
+    coupon = txn.get("coupon_code", "") if txn else ""
+    wallet_used = float(txn.get("wallet_used", 0)) if txn else 0.0
     key_id = os.environ.get("RAZORPAY_KEY_ID", "")
     key_secret = os.environ.get("RAZORPAY_KEY_SECRET", "")
     if not key_id or "placeholder" in key_id:
@@ -581,7 +764,7 @@ async def razorpay_verify(body: RazorpayVerifyIn, user: dict = Depends(get_curre
             {"session_id": body.razorpay_order_id},
             {"$set": {"payment_status": "paid", "status": "complete", "payment_id": body.razorpay_payment_id}},
         )
-        await ensure_enrollment(user["id"], body.course_id, body.razorpay_payment_id, "razorpay_mock")
+        await ensure_enrollment(user["id"], body.course_id, body.razorpay_payment_id, "razorpay_mock", amount, coupon, wallet_used)
         return {"ok": True, "mock": True}
     try:
         import razorpay
@@ -597,8 +780,183 @@ async def razorpay_verify(body: RazorpayVerifyIn, user: dict = Depends(get_curre
         {"session_id": body.razorpay_order_id},
         {"$set": {"payment_status": "paid", "status": "complete", "payment_id": body.razorpay_payment_id}},
     )
-    await ensure_enrollment(user["id"], body.course_id, body.razorpay_payment_id, "razorpay")
+    await ensure_enrollment(user["id"], body.course_id, body.razorpay_payment_id, "razorpay", amount, coupon, wallet_used)
     return {"ok": True}
+
+# -------- Coupons --------
+@api.post("/coupons/validate")
+async def validate_coupon(body: CouponValidateIn, user: dict = Depends(get_current_user)):
+    course = await db.courses.find_one({"id": body.course_id}, {"_id": 0})
+    if not course:
+        raise HTTPException(404, "Course not found")
+    final, discount, _, applied = await compute_pricing(user, course, body.code, False, "inr")
+    if not applied:
+        raise HTTPException(400, "Invalid or expired coupon")
+    return {"code": applied, "discount": discount, "final": final, "base": float(course["price_inr"])}
+
+@api.get("/admin/coupons")
+async def list_coupons(_: dict = Depends(require_admin)):
+    return await db.coupons.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+@api.post("/admin/coupons")
+async def create_coupon(body: CouponIn, _: dict = Depends(require_admin)):
+    code = body.code.upper().strip()
+    if await db.coupons.find_one({"code": code}):
+        raise HTTPException(400, "Code already exists")
+    doc = body.model_dump()
+    doc["code"] = code
+    doc["id"] = str(uuid.uuid4())
+    doc["used_count"] = 0
+    doc["created_at"] = now_iso()
+    await db.coupons.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api.delete("/admin/coupons/{coupon_id}")
+async def delete_coupon(coupon_id: str, _: dict = Depends(require_admin)):
+    await db.coupons.delete_one({"id": coupon_id})
+    return {"ok": True}
+
+# -------- Live Classes --------
+@api.post("/admin/live-classes")
+async def create_live_class(body: LiveClassIn, _: dict = Depends(require_admin)):
+    course = await db.courses.find_one({"id": body.course_id}, {"_id": 0})
+    if not course:
+        raise HTTPException(404, "Course not found")
+    join_url = body.join_url
+    meeting_id = ""
+    if not join_url:
+        zoom = await zoom_create_meeting(f"{course['title']} - {body.title}", body.scheduled_at, body.duration_min)
+        if zoom:
+            join_url = zoom["join_url"]
+            meeting_id = str(zoom.get("meeting_id", ""))
+    doc = body.model_dump()
+    doc["id"] = str(uuid.uuid4())
+    doc["join_url"] = join_url
+    doc["meeting_id"] = meeting_id
+    doc["course_title"] = course["title"]
+    doc["created_at"] = now_iso()
+    await db.live_classes.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api.get("/admin/live-classes")
+async def admin_list_live_classes(_: dict = Depends(require_admin)):
+    return await db.live_classes.find({}, {"_id": 0}).sort("scheduled_at", -1).to_list(500)
+
+@api.delete("/admin/live-classes/{class_id}")
+async def delete_live_class(class_id: str, _: dict = Depends(require_admin)):
+    await db.live_classes.delete_one({"id": class_id})
+    return {"ok": True}
+
+@api.get("/live-classes/me")
+async def my_live_classes(user: dict = Depends(get_current_user)):
+    enrollments = await db.enrollments.find({"user_id": user["id"]}, {"_id": 0, "course_id": 1}).to_list(200)
+    course_ids = [e["course_id"] for e in enrollments]
+    if not course_ids:
+        return []
+    rows = await db.live_classes.find({"course_id": {"$in": course_ids}}, {"_id": 0}).sort("scheduled_at", 1).to_list(500)
+    return rows
+
+# -------- Certificates --------
+@api.get("/certificates/me")
+async def my_certificates(user: dict = Depends(get_current_user)):
+    rows = await db.enrollments.find({"user_id": user["id"], "completed": True}, {"_id": 0}).to_list(200)
+    out = []
+    for r in rows:
+        c = await db.courses.find_one({"id": r["course_id"]}, {"_id": 0, "title": 1, "duration": 1})
+        out.append({
+            "certificate_id": r.get("certificate_id"),
+            "course_title": c["title"] if c else "",
+            "course_duration": c.get("duration", "") if c else "",
+            "completed_at": r.get("completed_at"),
+            "student_name": user["name"],
+        })
+    return out
+
+@api.get("/certificates/{cert_id}")
+async def get_certificate(cert_id: str):
+    enr = await db.enrollments.find_one({"certificate_id": cert_id}, {"_id": 0})
+    if not enr:
+        raise HTTPException(404, "Certificate not found")
+    user = await db.users.find_one({"id": enr["user_id"]}, {"_id": 0, "password_hash": 0})
+    course = await db.courses.find_one({"id": enr["course_id"]}, {"_id": 0})
+    return {
+        "certificate_id": cert_id,
+        "student_name": user["name"] if user else "",
+        "course_title": course["title"] if course else "",
+        "course_duration": course.get("duration", "") if course else "",
+        "completed_at": enr.get("completed_at"),
+    }
+
+# -------- Referrals --------
+@api.get("/referrals/me")
+async def my_referrals(user: dict = Depends(get_current_user)):
+    code = user.get("referral_code", "")
+    referred = await db.users.find({"referred_by": code}, {"_id": 0, "name": 1, "email": 1, "created_at": 1}).to_list(500) if code else []
+    earnings = await db.referral_earnings.find({"referrer_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    total_earned = sum(float(e.get("amount", 0)) for e in earnings)
+    return {
+        "code": code,
+        "wallet_credit": float(user.get("wallet_credit", 0)),
+        "referred_users": referred,
+        "earnings": earnings,
+        "total_earned": round(total_earned, 2),
+    }
+
+# -------- Analytics --------
+@api.get("/admin/analytics")
+async def admin_analytics(_: dict = Depends(require_admin)):
+    students_count = await db.users.count_documents({"role": "student"})
+    enrollments_count = await db.enrollments.count_documents({})
+    courses_count = await db.courses.count_documents({})
+    blog_count = await db.blog.count_documents({})
+    contacts_count = await db.contacts.count_documents({})
+
+    paid_txns = await db.payment_transactions.find({"payment_status": "paid"}, {"_id": 0, "amount": 1, "currency": 1, "course_id": 1, "created_at": 1}).to_list(2000)
+    revenue_inr = sum(float(t.get("amount", 0)) for t in paid_txns if t.get("currency") == "inr")
+    revenue_usd = sum(float(t.get("amount", 0)) for t in paid_txns if t.get("currency") == "usd")
+
+    # top courses by enrollments
+    pipeline = [
+        {"$group": {"_id": "$course_id", "count": {"$sum": 1}}},
+        {"$sort": {"count": -1}},
+        {"$limit": 5},
+    ]
+    top_raw = await db.enrollments.aggregate(pipeline).to_list(5)
+    top_courses = []
+    for t in top_raw:
+        c = await db.courses.find_one({"id": t["_id"]}, {"_id": 0, "title": 1})
+        top_courses.append({"title": c["title"] if c else "Unknown", "enrollments": t["count"]})
+
+    # recent activity (last 5 of each)
+    recent_signups = await db.users.find({"role": "student"}, {"_id": 0, "name": 1, "email": 1, "created_at": 1}).sort("created_at", -1).to_list(5)
+    recent_enrollments = []
+    rec = await db.enrollments.find({}, {"_id": 0}).sort("created_at", -1).to_list(5)
+    for r in rec:
+        u = await db.users.find_one({"id": r["user_id"]}, {"_id": 0, "name": 1})
+        c = await db.courses.find_one({"id": r["course_id"]}, {"_id": 0, "title": 1})
+        recent_enrollments.append({
+            "student_name": u["name"] if u else "Unknown",
+            "course_title": c["title"] if c else "Unknown",
+            "amount": r.get("amount_paid", 0),
+            "created_at": r.get("created_at"),
+        })
+
+    return {
+        "totals": {
+            "students": students_count,
+            "enrollments": enrollments_count,
+            "courses": courses_count,
+            "blog_posts": blog_count,
+            "contacts": contacts_count,
+            "revenue_inr": round(revenue_inr, 2),
+            "revenue_usd": round(revenue_usd, 2),
+        },
+        "top_courses": top_courses,
+        "recent_signups": recent_signups,
+        "recent_enrollments": recent_enrollments,
+    }
 
 # -------- Startup seed --------
 @app.on_event("startup")
@@ -607,8 +965,11 @@ async def on_startup():
     try:
         await db.users.create_index("email", unique=True)
         await db.users.create_index("id", unique=True)
+        await db.users.create_index("referral_code")
         await db.courses.create_index("slug", unique=True)
         await db.blog.create_index("slug", unique=True)
+        await db.coupons.create_index("code", unique=True)
+        await db.enrollments.create_index([("user_id", 1), ("course_id", 1)])
     except Exception as e:
         logger.warning(f"index err: {e}")
 
@@ -730,6 +1091,38 @@ async def on_startup():
                 "cover_image": "https://images.unsplash.com/photo-1510511459019-5dda7724fd87?auto=format&fit=crop&w=1200&q=80",
                 "author": "Cyber Vishal",
                 "published": True,
+                "created_at": now_iso(),
+            },
+        ])
+
+    # Migration: backfill referral_code & wallet_credit on existing users
+    async for u in db.users.find({"$or": [{"referral_code": {"$exists": False}}, {"referral_code": None}, {"referral_code": ""}]}, {"_id": 0, "id": 1}):
+        new_code = secrets.token_urlsafe(6).replace("_", "").replace("-", "").upper()[:8]
+        await db.users.update_one({"id": u["id"]}, {"$set": {"referral_code": new_code, "wallet_credit": 0.0}})
+
+    # Seed sample coupons
+    if await db.coupons.count_documents({}) == 0:
+        await db.coupons.insert_many([
+            {
+                "id": str(uuid.uuid4()),
+                "code": "WELCOME20",
+                "type": "percent",
+                "value": 20,
+                "max_uses": 0,
+                "course_id": "",
+                "expires_at": "",
+                "used_count": 0,
+                "created_at": now_iso(),
+            },
+            {
+                "id": str(uuid.uuid4()),
+                "code": "VISHAL500",
+                "type": "flat",
+                "value": 500,
+                "max_uses": 100,
+                "course_id": "",
+                "expires_at": "",
+                "used_count": 0,
                 "created_at": now_iso(),
             },
         ])

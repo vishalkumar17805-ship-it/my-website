@@ -1,6 +1,7 @@
 import React from "react";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
+import { I18nProvider } from "./lib/i18n";
 import { Toaster } from "sonner";
 import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
@@ -20,37 +21,41 @@ import Register from "./pages/Register";
 import StudentDashboard from "./pages/StudentDashboard";
 import AdminDashboard from "./pages/AdminDashboard";
 import PaymentStatus from "./pages/PaymentStatus";
+import CertificateView from "./pages/CertificateView";
 
 import "./App.css";
 
 function App() {
     return (
         <div className="App">
-            <AuthProvider>
-                <BrowserRouter>
-                    <Navbar />
-                    <main>
-                        <Routes>
-                            <Route path="/" element={<Landing />} />
-                            <Route path="/about" element={<About />} />
-                            <Route path="/courses" element={<Courses />} />
-                            <Route path="/courses/:slug" element={<CourseDetail />} />
-                            <Route path="/services" element={<Services />} />
-                            <Route path="/blog" element={<Blog />} />
-                            <Route path="/blog/:slug" element={<BlogDetail />} />
-                            <Route path="/contact" element={<Contact />} />
-                            <Route path="/login" element={<Login />} />
-                            <Route path="/register" element={<Register />} />
-                            <Route path="/payment/status" element={<PaymentStatus />} />
-                            <Route path="/dashboard" element={<ProtectedRoute><StudentDashboard /></ProtectedRoute>} />
-                            <Route path="/admin" element={<ProtectedRoute requireAdmin><AdminDashboard /></ProtectedRoute>} />
-                        </Routes>
-                    </main>
-                    <Footer />
-                    <WhatsAppButton number="919241736863" />
-                    <Toaster theme="dark" position="top-right" />
-                </BrowserRouter>
-            </AuthProvider>
+            <I18nProvider>
+                <AuthProvider>
+                    <BrowserRouter>
+                        <Navbar />
+                        <main>
+                            <Routes>
+                                <Route path="/" element={<Landing />} />
+                                <Route path="/about" element={<About />} />
+                                <Route path="/courses" element={<Courses />} />
+                                <Route path="/courses/:slug" element={<CourseDetail />} />
+                                <Route path="/services" element={<Services />} />
+                                <Route path="/blog" element={<Blog />} />
+                                <Route path="/blog/:slug" element={<BlogDetail />} />
+                                <Route path="/contact" element={<Contact />} />
+                                <Route path="/login" element={<Login />} />
+                                <Route path="/register" element={<Register />} />
+                                <Route path="/payment/status" element={<PaymentStatus />} />
+                                <Route path="/certificates/:cert_id" element={<CertificateView />} />
+                                <Route path="/dashboard" element={<ProtectedRoute><StudentDashboard /></ProtectedRoute>} />
+                                <Route path="/admin" element={<ProtectedRoute requireAdmin><AdminDashboard /></ProtectedRoute>} />
+                            </Routes>
+                        </main>
+                        <Footer />
+                        <WhatsAppButton number="919241736863" />
+                        <Toaster theme="dark" position="top-right" />
+                    </BrowserRouter>
+                </AuthProvider>
+            </I18nProvider>
         </div>
     );
 }

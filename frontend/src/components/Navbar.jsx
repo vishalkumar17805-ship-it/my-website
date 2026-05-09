@@ -1,21 +1,24 @@
 import React, { useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { useT } from "../lib/i18n";
+import LanguageSwitcher from "./LanguageSwitcher";
 import { Menu, X, Shield, LogOut } from "lucide-react";
-
-const links = [
-    { to: "/", label: "Home" },
-    { to: "/about", label: "About" },
-    { to: "/courses", label: "Courses" },
-    { to: "/services", label: "Services" },
-    { to: "/blog", label: "Blog" },
-    { to: "/contact", label: "Contact" },
-];
 
 const Navbar = () => {
     const [open, setOpen] = useState(false);
     const { user, logout } = useAuth();
     const navigate = useNavigate();
+    const t = useT();
+
+    const links = [
+        { to: "/", label: t("nav_home") },
+        { to: "/about", label: t("nav_about") },
+        { to: "/courses", label: t("nav_courses") },
+        { to: "/services", label: t("nav_services") },
+        { to: "/blog", label: t("nav_blog") },
+        { to: "/contact", label: t("nav_contact") },
+    ];
 
     const handleLogout = async () => {
         await logout();
@@ -42,7 +45,7 @@ const Navbar = () => {
                             key={l.to}
                             to={l.to}
                             end={l.to === "/"}
-                            data-testid={`nav-link-${l.label.toLowerCase()}`}
+                            data-testid={`nav-link-${l.to.replace('/', '') || 'home'}`}
                             className={({ isActive }) =>
                                 `px-3 py-2 text-xs uppercase tracking-widest font-rajdhani font-semibold transition ${
                                     isActive
@@ -57,6 +60,7 @@ const Navbar = () => {
                 </nav>
 
                 <div className="hidden md:flex items-center gap-3">
+                    <LanguageSwitcher />
                     {user ? (
                         <>
                             <Link
@@ -64,21 +68,21 @@ const Navbar = () => {
                                 className="text-xs uppercase tracking-widest font-rajdhani font-semibold text-[#00F0FF] hover:text-white transition"
                                 data-testid="nav-dashboard-link"
                             >
-                                {user.role === "admin" ? "Admin" : "Dashboard"}
+                                {user.role === "admin" ? t("nav_admin") : t("nav_dashboard")}
                             </Link>
                             <button
                                 onClick={handleLogout}
                                 className="flex items-center gap-1 text-xs uppercase tracking-widest font-rajdhani font-semibold text-gray-400 hover:text-[#FF003C] transition"
                                 data-testid="nav-logout-btn"
                             >
-                                <LogOut className="w-4 h-4" /> Logout
+                                <LogOut className="w-4 h-4" /> {t("nav_logout")}
                             </button>
                         </>
                     ) : (
                         <>
-                            <Link to="/login" className="text-xs uppercase tracking-widest font-rajdhani font-semibold text-gray-400 hover:text-white" data-testid="nav-login-link">Login</Link>
+                            <Link to="/login" className="text-xs uppercase tracking-widest font-rajdhani font-semibold text-gray-400 hover:text-white" data-testid="nav-login-link">{t("nav_login")}</Link>
                             <Link to="/register" className="btn-cyber text-xs" data-testid="nav-register-link">
-                                Enroll Now
+                                {t("nav_register")}
                             </Link>
                         </>
                     )}
@@ -106,11 +110,12 @@ const Navbar = () => {
                                     isActive ? "text-[#00FF41]" : "text-gray-300"
                                 }`
                             }
-                            data-testid={`mobile-nav-${l.label.toLowerCase()}`}
+                            data-testid={`mobile-nav-${l.to.replace('/', '') || 'home'}`}
                         >
                             {l.label}
                         </NavLink>
                     ))}
+                    <div className="pt-2"><LanguageSwitcher /></div>
                     <div className="pt-2 border-t border-white/10 flex flex-col gap-2">
                         {user ? (
                             <>

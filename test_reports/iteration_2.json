@@ -1,0 +1,47 @@
+{
+  "summary": "Backend-only testing for Cyber Vishal Academy iteration 2 (coupons, referrals, wallet, auto-cert, live classes, analytics, free-enroll). Created /app/backend/tests/test_backend_v2.py with 19 tests covering all new endpoints. 18 passed + 1 skipped. Combined with the existing v1 suite (23/24 - one pre-existing case-sensitivity assertion in test_register_student, NOT a regression), overall: 41 passed, 1 skipped, 1 pre-existing failure. All new iteration-2 features work as specified EXCEPT one real gap: Stripe checkout endpoint ignores coupon_code & use_wallet params (Razorpay correctly honors them).",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/payments/stripe/checkout", "issue": "Does NOT honor coupon_code or use_wallet from request body. compute_pricing() is never called; amount is fixed to course.price_inr/usd. As a result: (a) Stripe never returns {free:true} when coupon+wallet covers full price (spec violation); (b) the txn record stores no coupon_code/wallet_used, so post-payment ensure_enrollment can't apply wallet deduction or coupon usage increment for Stripe-paid enrollments; (c) referral 10% credit on Stripe enrollments is computed against the FULL price, not the discounted amount. Razorpay is implemented correctly.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "GET /api/admin/analytics", "issue": "recent_enrollments uses r.get('amount_paid', 0) - field exists per ensure_enrollment, fine. Note: revenue_inr/usd is summed from ALL paid txns including duplicates if user pays twice for same course (ensure_enrollment is idempotent on enrollment but NOT on payment_transaction rows). Low impact in practice."},
+      {"endpoint": "POST /api/auth/register", "issue": "Email is lowercased before storage but the response in the existing test_register_student of v1 expects original case. Pre-existing test assertion mismatch only - not a regression."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_backend_v2.py",
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_v2_results.xml",
+    "/app/test_reports/pytest/pytest_v1_results.xml",
+    "/app/test_reports/pytest/pytest_combined.xml"
+  ],
+  "action_items": [
+    "[HIGH] Fix Stripe checkout to call compute_pricing() and (a) return {free:true, ok:true} + auto-enroll if final<=0; (b) persist coupon_code, discount, wallet_used on the payment_transactions row so stripe_status / stripe_webhook can pass them into ensure_enrollment; (c) use the discounted amount in CheckoutSessionRequest. Currently only Razorpay path supports coupons/wallet/free flow.",
+    "[LOW] Optionally rename v1 test_register_student assertion to compare lowercased email (since backend normalizes) so combined pytest run is fully green."
+  ],
+  "critical_code_review_comments": [
+    "Coupon validation logic in compute_pricing() correctly handles percent vs flat, course-scoped coupons, max_uses, and ISO expiry parsing. Flat coupons stored in INR are converted (/80) for USD which is reasonable.",
+    "Auto-certificate logic (mark_attendance, lines 551-563) correctly requires total>=5 records AND >=80% present, sets enrollment.completed=true, generates CVA-XXXXXXXXXX certificate, and is idempotent (only triggers when not yet completed). Verified end-to-end in test_auto_certificate_generation.",
+    "Referral credit (ensure_enrollment lines 444-458) correctly: validates referrer exists, prevents self-referral (ref['id'] != user_id), computes 10% of amount_paid, increments wallet_credit, and records referral_earnings. Verified by registering new user with valid code and observing referrer's wallet increment.",
+    "Live classes correctly fall back to empty join_url when ZOOM_* env keys are missing AND no join_url is provided; respects admin-supplied join_url as-is.",
+    "GET /api/live-classes/me correctly filters to courses the student is enrolled in.",
+    "Wallet deduction (ensure_enrollment line 439-440) and coupon usage increment (line 442-443) are atomic via $inc. Good.",
+    "Analytics endpoint structure matches spec: totals (7 fields), top_courses (max 5), recent_signups (5), recent_enrollments (5).",
+    "STRIPE GAP (already in critical): the CheckoutIn model defines coupon_code & use_wallet but the handler ignores them. This is the only material spec deviation found.",
+    "server.py is 1135 lines - approaching the 700-line guideline ceiling. Consider splitting into routers (auth.py, payments.py, coupons.py, certificates.py, analytics.py) in next iteration.",
+    "Free-enrollment race: in razorpay_order, if the same user with the same coupon hits the endpoint twice quickly, ensure_enrollment is idempotent on user+course but the wallet_used could be subtracted only once (correct), and used_count increments only on first call (correct). OK.",
+    "All Mongo queries explicitly project {_id:0} where they return JSON. Good."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_backend_v2.py (new - 19 tests for iteration-2 endpoints)"
+  ],
+  "success_rate": {"backend": "97.6% (41 passed, 1 skipped, 1 pre-existing test-assertion failure out of 43)", "frontend": "n/a (not in scope)"},
+  "test_credentials": "Used admin@cybervishal.com/Admin@123 and student@cybervishal.com/Student@123 from /app/memory/test_credentials.md",
+  "seed_data_creation": "Created several disposable users via /api/auth/register (TEST_*@example.com, test_ref_*, test_wc_*, test_free_*, test_cert_*) for referral, wallet, free-enrollment and certificate flows. Created and deleted ~3 test coupons (TEST*, FULL*) and 2 test live classes. Marked 5 attendance records (note='TEST_CERT') for certificate generation.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "ALL iteration-2 features verified working except Stripe coupon/wallet integration. Re-running test_backend_v2.py after main agent's Stripe fix: the skipped test 'test_free_enrollment_coupon_covers_full_price' should fully pass (currently skips when stripe returns a non-free response). Pre-existing v1 failure is a test bug (TEST_ vs test_), not a regression. Razorpay mock: order_id starts with 'order_mock_', signature is 'sig_mock', auto-verifies. Seeded coupons WELCOME20 (20%) and VISHAL500 (₹500 flat) confirmed present on startup. Referral_code on student account is auto-backfilled and stable across runs. Combined regression command: `cd /app && pytest backend/tests/ -v`.",
+  "rca of the issue": "Stripe coupon/wallet gap RCA: In server.py line 588-633 the handler reads CheckoutIn (which has coupon_code, use_wallet) but on line 604 computes amount=course price directly without invoking compute_pricing(). The Razorpay handler at line 698 correctly calls compute_pricing and short-circuits to free enrollment when amount<=0. Reproduction: register a fresh user, create a 100% coupon for any course, POST /api/payments/stripe/checkout with that coupon_code -> response is a normal Stripe session with full price (NOT {free:true}) and no enrollment created until Stripe confirms payment. Mitigation: in stripe_checkout, call `final, discount, wallet_used, coupon_used = await compute_pricing(user, course, body.coupon_code or '', body.use_wallet, 'usd' if body.use_crypto else 'inr')`, branch to free-enroll when final<=0 (mirror razorpay_order lines 699-703), use `final` as Stripe amount, and persist coupon_code/discount/wallet_used onto the payment_transactions row so stripe_status / stripe_webhook propagate them into ensure_enrollment (lines 658-661 and 686-689 already read these fields from the txn)."
+}

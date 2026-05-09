@@ -1,13 +1,19 @@
 import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Trash2, Users, BookOpen, FileText, Mail, Calendar } from "lucide-react";
+import { Plus, Trash2, Users, BookOpen, FileText, Mail, Calendar, Tag, Video, BarChart3 } from "lucide-react";
 import api, { formatApiError } from "../lib/api";
+import CouponsTab from "./admin/CouponsTab";
+import LiveClassesTab from "./admin/LiveClassesTab";
+import AnalyticsTab from "./admin/AnalyticsTab";
 
 const TABS = [
+    { key: "analytics", label: "Analytics", icon: BarChart3 },
     { key: "courses", label: "Courses", icon: BookOpen },
     { key: "blog", label: "Blog", icon: FileText },
     { key: "students", label: "Students", icon: Users },
     { key: "attendance", label: "Attendance", icon: Calendar },
+    { key: "live-classes", label: "Live Classes", icon: Video },
+    { key: "coupons", label: "Coupons", icon: Tag },
     { key: "contacts", label: "Messages", icon: Mail },
 ];
 
@@ -15,7 +21,7 @@ const emptyCourse = { title: "", slug: "", description: "", long_description: ""
 const emptyBlog = { title: "", slug: "", excerpt: "", content: "", cover_image: "", author: "Cyber Vishal", published: true };
 
 const AdminDashboard = () => {
-    const [tab, setTab] = useState("courses");
+    const [tab, setTab] = useState("analytics");
 
     return (
         <div className="max-w-7xl mx-auto px-6 py-10" data-testid="admin-dashboard">
@@ -40,10 +46,13 @@ const AdminDashboard = () => {
                 ))}
             </div>
 
+            {tab === "analytics" && <AnalyticsTab />}
             {tab === "courses" && <CoursesTab />}
             {tab === "blog" && <BlogTab />}
             {tab === "students" && <StudentsTab />}
             {tab === "attendance" && <AttendanceTab />}
+            {tab === "live-classes" && <LiveClassesTab />}
+            {tab === "coupons" && <CouponsTab />}
             {tab === "contacts" && <ContactsTab />}
         </div>
     );

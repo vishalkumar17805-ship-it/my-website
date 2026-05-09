@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { toast } from "sonner";
-import { Clock, Award, CheckCircle2 } from "lucide-react";
+import { Clock, Award, CheckCircle2, Tag, Wallet } from "lucide-react";
 import api, { formatApiError } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 
@@ -11,10 +11,36 @@ const CourseDetail = () => {
     const { user } = useAuth();
     const [course, setCourse] = useState(null);
     const [loading, setLoading] = useState(false);
+    const [coupon, setCoupon] = useState("");
+    const [appliedCoupon, setAppliedCoupon] = useState(null); // {code, discount, final}
+    const [useWallet, setUseWallet] = useState(false);
+    const [wallet, setWallet] = useState(0);
 
     useEffect(() => {
         api.get(`/courses/${slug}`).then((r) => setCourse(r.data)).catch(() => {});
-    }, [slug]);
+        if (user) api.get("/referrals/me").then((r) => setWallet(r.data.wallet_credit || 0)).catch(() => {});
+    }, [slug, user]);
+
+    const applyCoupon = async () => {
+        if (!coupon) return;
+        if (!user) { navigate("/login"); return; }
+        try {
+            const { data } = await api.post("/coupons/validate", { code: coupon, course_id: course.id });
+            setAppliedCoupon(data);
+            toast.success(`Coupon applied: ₹${data.discount} off`);
+        } catch (e) {
+            toast.error(formatApiError(e.response?.data?.detail) || "Invalid coupon");
+            setAppliedCoupon(null);
+        }
+    };
+
+    const removeCoupon = () => { setCoupon(""); setAppliedCoupon(null); };
+
+    // computed pricing for display
+    const base = course?.price_inr || 0;
+    const couponDiscount = appliedCoupon?.discount || 0;
+    const walletUsed = useWallet ? Math.min(wallet, Math.max(base - couponDiscount, 0)) : 0;
+    const finalInr = Math.max(base - couponDiscount - walletUsed, 0);
 
     const handleStripe = async (useCrypto = false) => {
         if (!user) { navigate("/login"); return; }
@@ -24,7 +50,14 @@ const CourseDetail = () => {
                 course_id: course.id,
                 origin_url: window.location.origin,
                 use_crypto: useCrypto,
+                coupon_code: appliedCoupon?.code || "",
+                use_wallet: useWallet,
             });
+            if (data.free) {
+                toast.success("Free enrollment - 100% covered!");
+                navigate("/dashboard");
+                return;
+            }
             window.location.href = data.url;
         } catch (e) {
             toast.error(formatApiError(e.response?.data?.detail) || "Payment failed");
@@ -36,10 +69,19 @@ const CourseDetail = () => {
         if (!user) { navigate("/login"); return; }
         setLoading(true);
         try {
-            const { data: order } = await api.post("/payments/razorpay/order", { course_id: course.id });
+            const { data: order } = await api.post("/payments/razorpay/order", {
+                course_id: course.id,
+                coupon_code: appliedCoupon?.code || "",
+                use_wallet: useWallet,
+            });
+
+            if (order.free) {
+                toast.success("Enrolled (covered by coupon/wallet)!");
+                navigate("/dashboard");
+                return;
+            }
 
             if (order.mock) {
-                // No real razorpay keys → auto-verify mock
                 await api.post("/payments/razorpay/verify", {
                     course_id: course.id,
                     razorpay_order_id: order.order_id,
@@ -50,9 +92,8 @@ const CourseDetail = () => {
                 navigate("/dashboard");
                 return;
             }
-            // Real razorpay checkout (assumes razorpay script is loaded via CDN)
             if (!window.Razorpay) {
-                toast.error("Razorpay SDK not loaded. Add the script or use Stripe instead.");
+                toast.error("Razorpay SDK not loaded.");
                 setLoading(false);
                 return;
             }
@@ -119,8 +160,46 @@ const CourseDetail = () => {
 
                 <aside className="cyber-card p-6 h-fit sticky top-24">
                     <div className="text-xs font-mono text-gray-500 uppercase tracking-widest mb-1">// pricing</div>
-                    <div className="font-orbitron text-4xl neon-text-green mb-1">₹{course.price_inr?.toLocaleString()}</div>
-                    <div className="text-sm text-gray-400 mb-6">or ${course.price_usd} USD</div>
+                    <div className="font-orbitron text-4xl neon-text-green mb-1">₹{finalInr.toLocaleString()}</div>
+                    {(couponDiscount > 0 || walletUsed > 0) && (
+                        <div className="text-xs text-gray-500 line-through mb-1">₹{base.toLocaleString()}</div>
+                    )}
+                    <div className="text-sm text-gray-400 mb-4">or ${course.price_usd} USD</div>
+
+                    {/* Coupon UI */}
+                    <div className="mb-4 space-y-2" data-testid="coupon-section">
+                        <div className="text-[10px] uppercase tracking-widest font-mono text-[#00F0FF] flex items-center gap-1"><Tag className="w-3 h-3" /> Coupon</div>
+                        {appliedCoupon ? (
+                            <div className="flex items-center justify-between bg-[#00FF41]/10 border border-[#00FF41]/40 px-3 py-2">
+                                <span className="text-[#00FF41] font-bold text-sm">{appliedCoupon.code} -₹{appliedCoupon.discount}</span>
+                                <button onClick={removeCoupon} className="text-xs text-[#FF003C]" data-testid="coupon-remove-btn">remove</button>
+                            </div>
+                        ) : (
+                            <div className="flex gap-2">
+                                <input value={coupon} onChange={(e) => setCoupon(e.target.value.toUpperCase())} placeholder="WELCOME20" className="cyber-input flex-1 text-sm" data-testid="coupon-input" />
+                                <button onClick={applyCoupon} className="btn-cyber text-xs px-3 py-2" data-testid="coupon-apply-btn">Apply</button>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Wallet UI */}
+                    {wallet > 0 && (
+                        <label className="flex items-center gap-2 mb-4 cursor-pointer text-sm" data-testid="wallet-toggle">
+                            <input type="checkbox" checked={useWallet} onChange={(e) => setUseWallet(e.target.checked)} className="accent-[#00FF41]" data-testid="wallet-toggle-input" />
+                            <Wallet className="w-4 h-4 text-[#FFB000]" />
+                            <span className="text-gray-300">Use wallet ₹{wallet.toFixed(0)}</span>
+                        </label>
+                    )}
+
+                    {(couponDiscount > 0 || walletUsed > 0) && (
+                        <div className="mb-4 p-3 bg-black/40 text-xs font-mono space-y-1">
+                            <div className="flex justify-between"><span>Price</span><span>₹{base}</span></div>
+                            {couponDiscount > 0 && <div className="flex justify-between text-[#00FF41]"><span>Coupon</span><span>-₹{couponDiscount}</span></div>}
+                            {walletUsed > 0 && <div className="flex justify-between text-[#FFB000]"><span>Wallet</span><span>-₹{walletUsed}</span></div>}
+                            <div className="flex justify-between text-white pt-1 border-t border-white/10 font-bold"><span>Final</span><span>₹{finalInr}</span></div>
+                        </div>
+                    )}
+
                     <div className="flex flex-col gap-3">
                         <button onClick={() => handleStripe(false)} disabled={loading} className="btn-cyber w-full justify-center" data-testid="pay-stripe-btn">
                             <Award className="w-4 h-4" /> Pay with Card (Stripe)
