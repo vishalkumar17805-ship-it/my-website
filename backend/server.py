@@ -601,9 +601,13 @@ async def stripe_checkout(body: CheckoutIn, request: Request, user: dict = Depen
     success_url = f"{body.origin_url}/payment/status?session_id={{CHECKOUT_SESSION_ID}}"
     cancel_url = f"{body.origin_url}/courses/{course['slug']}"
 
-    amount = float(course["price_usd"]) if body.use_crypto else float(course["price_inr"])
     currency = "usd" if body.use_crypto else "inr"
+    amount, discount, wallet_used, coupon_used = await compute_pricing(user, course, body.coupon_code or "", body.use_wallet, currency)
     payment_methods = ["card", "crypto"] if body.use_crypto else ["card"]
+
+    if amount <= 0:
+        await ensure_enrollment(user["id"], course["id"], f"free_{uuid.uuid4().hex[:12]}", "free", 0.0, coupon_used, wallet_used)
+        return {"url": f"{body.origin_url}/dashboard", "session_id": "free", "free": True, "ok": True}
 
     req = CheckoutSessionRequest(
         amount=amount,
@@ -614,6 +618,8 @@ async def stripe_checkout(body: CheckoutIn, request: Request, user: dict = Depen
             "user_id": user["id"],
             "course_id": course["id"],
             "course_title": course["title"],
+            "coupon_code": coupon_used,
+            "wallet_used": str(wallet_used),
         },
         payment_methods=payment_methods,
     )
@@ -624,13 +630,16 @@ async def stripe_checkout(body: CheckoutIn, request: Request, user: dict = Depen
         "user_id": user["id"],
         "course_id": course["id"],
         "amount": amount,
+        "discount": discount,
+        "wallet_used": wallet_used,
+        "coupon_code": coupon_used,
         "currency": currency,
         "method": "stripe_crypto" if body.use_crypto else "stripe",
         "payment_status": "initiated",
         "status": "open",
         "created_at": now_iso(),
     })
-    return {"url": session.url, "session_id": session.session_id}
+    return {"url": session.url, "session_id": session.session_id, "amount": amount, "discount": discount, "wallet_used": wallet_used}
 
 @api.get("/payments/stripe/status/{session_id}")
 async def stripe_status(session_id: str, request: Request):
