@@ -190,6 +190,21 @@ class CouponValidateIn(BaseModel):
     code: str
     course_id: str
 
+class CryptoAddressIn(BaseModel):
+    coin: str  # USDT-TRC20, USDT-BEP20, BTC, ETH, BNB
+    network: str = ""
+    address: str
+    enabled: bool = True
+
+class CryptoSubmitIn(BaseModel):
+    course_id: str
+    coin: str
+    tx_hash: str
+    amount_inr: float
+    coupon_code: Optional[str] = ""
+    use_wallet: bool = False
+
+
 class RazorpayVerifyIn(BaseModel):
     course_id: str
     razorpay_order_id: str
@@ -790,6 +805,92 @@ async def razorpay_verify(body: RazorpayVerifyIn, user: dict = Depends(get_curre
         {"$set": {"payment_status": "paid", "status": "complete", "payment_id": body.razorpay_payment_id}},
     )
     await ensure_enrollment(user["id"], body.course_id, body.razorpay_payment_id, "razorpay", amount, coupon, wallet_used)
+    return {"ok": True}
+
+# -------- Crypto (Trust Wallet / Manual) --------
+@api.get("/crypto/addresses")
+async def public_crypto_addresses():
+    rows = await db.crypto_addresses.find({"enabled": True}, {"_id": 0}).to_list(50)
+    return rows
+
+@api.get("/admin/crypto/addresses")
+async def admin_list_crypto(_: dict = Depends(require_admin)):
+    return await db.crypto_addresses.find({}, {"_id": 0}).to_list(100)
+
+@api.post("/admin/crypto/addresses")
+async def upsert_crypto_address(body: CryptoAddressIn, _: dict = Depends(require_admin)):
+    coin = body.coin.upper().strip()
+    doc = body.model_dump()
+    doc["coin"] = coin
+    doc["updated_at"] = now_iso()
+    existing = await db.crypto_addresses.find_one({"coin": coin})
+    if existing:
+        await db.crypto_addresses.update_one({"coin": coin}, {"$set": doc})
+    else:
+        doc["id"] = str(uuid.uuid4())
+        doc["created_at"] = now_iso()
+        await db.crypto_addresses.insert_one(doc)
+    return {"ok": True, "coin": coin}
+
+@api.delete("/admin/crypto/addresses/{coin}")
+async def delete_crypto_address(coin: str, _: dict = Depends(require_admin)):
+    await db.crypto_addresses.delete_one({"coin": coin.upper().strip()})
+    return {"ok": True}
+
+@api.post("/payments/crypto/submit")
+async def submit_crypto_payment(body: CryptoSubmitIn, user: dict = Depends(get_current_user)):
+    course = await db.courses.find_one({"id": body.course_id}, {"_id": 0})
+    if not course:
+        raise HTTPException(404, "Course not found")
+    addr = await db.crypto_addresses.find_one({"coin": body.coin.upper().strip(), "enabled": True}, {"_id": 0})
+    if not addr:
+        raise HTTPException(400, "This coin is not accepted right now")
+    final, discount, wallet_used, coupon_used = await compute_pricing(user, course, body.coupon_code or "", body.use_wallet, "inr")
+    pid = str(uuid.uuid4())
+    await db.crypto_payments.insert_one({
+        "id": pid,
+        "user_id": user["id"],
+        "user_name": user.get("name"),
+        "user_email": user.get("email"),
+        "course_id": course["id"],
+        "course_title": course["title"],
+        "coin": body.coin.upper().strip(),
+        "address": addr["address"],
+        "amount_inr": final,
+        "discount": discount,
+        "wallet_used": wallet_used,
+        "coupon_code": coupon_used,
+        "tx_hash": body.tx_hash.strip(),
+        "status": "pending",
+        "created_at": now_iso(),
+    })
+    return {"ok": True, "id": pid, "status": "pending", "message": "Submitted for verification. You'll be enrolled once admin approves."}
+
+@api.get("/payments/crypto/me")
+async def my_crypto_payments(user: dict = Depends(get_current_user)):
+    return await db.crypto_payments.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)
+
+@api.get("/admin/crypto/payments")
+async def admin_list_crypto_payments(_: dict = Depends(require_admin)):
+    return await db.crypto_payments.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+@api.post("/admin/crypto/payments/{pid}/approve")
+async def approve_crypto_payment(pid: str, _: dict = Depends(require_admin)):
+    p = await db.crypto_payments.find_one({"id": pid})
+    if not p:
+        raise HTTPException(404, "Payment not found")
+    if p.get("status") == "approved":
+        return {"ok": True, "already": True}
+    await db.crypto_payments.update_one({"id": pid}, {"$set": {"status": "approved", "approved_at": now_iso()}})
+    await ensure_enrollment(
+        p["user_id"], p["course_id"], p["tx_hash"], f"crypto_{p['coin'].lower()}",
+        float(p.get("amount_inr", 0)), p.get("coupon_code", ""), float(p.get("wallet_used", 0)),
+    )
+    return {"ok": True}
+
+@api.post("/admin/crypto/payments/{pid}/reject")
+async def reject_crypto_payment(pid: str, _: dict = Depends(require_admin)):
+    await db.crypto_payments.update_one({"id": pid}, {"$set": {"status": "rejected", "rejected_at": now_iso()}})
     return {"ok": True}
 
 # -------- Coupons --------

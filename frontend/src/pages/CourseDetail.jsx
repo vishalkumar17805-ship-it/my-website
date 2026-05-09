@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Clock, Award, CheckCircle2, Tag, Wallet } from "lucide-react";
 import api, { formatApiError } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
+import CryptoPayModal from "../components/CryptoPayModal";
 
 const CourseDetail = () => {
     const { slug } = useParams();
@@ -12,9 +13,10 @@ const CourseDetail = () => {
     const [course, setCourse] = useState(null);
     const [loading, setLoading] = useState(false);
     const [coupon, setCoupon] = useState("");
-    const [appliedCoupon, setAppliedCoupon] = useState(null); // {code, discount, final}
+    const [appliedCoupon, setAppliedCoupon] = useState(null);
     const [useWallet, setUseWallet] = useState(false);
     const [wallet, setWallet] = useState(0);
+    const [cryptoOpen, setCryptoOpen] = useState(false);
 
     useEffect(() => {
         api.get(`/courses/${slug}`).then((r) => setCourse(r.data)).catch(() => {});
@@ -208,12 +210,30 @@ const CourseDetail = () => {
                             Pay with Razorpay (India)
                         </button>
                         <button onClick={() => handleStripe(true)} disabled={loading} className="btn-cyber w-full justify-center" style={{ color: "#FFB000", borderColor: "#FFB000" }} data-testid="pay-crypto-btn">
-                            Pay with Crypto (USD)
+                            Pay with Crypto (Stripe)
+                        </button>
+                        <button
+                            onClick={() => { if (!user) { navigate("/login"); return; } setCryptoOpen(true); }}
+                            disabled={loading}
+                            className="btn-cyber w-full justify-center"
+                            style={{ color: "#00F0FF", borderColor: "#00F0FF" }}
+                            data-testid="pay-trust-wallet-btn"
+                        >
+                            <Wallet className="w-4 h-4" /> Pay via Trust Wallet
                         </button>
                     </div>
                     {!user && <p className="mt-4 text-xs text-gray-500 font-mono">Login required to enroll.</p>}
                 </aside>
             </div>
+            <CryptoPayModal
+                open={cryptoOpen}
+                onClose={() => setCryptoOpen(false)}
+                course={course}
+                finalAmount={finalInr}
+                couponCode={appliedCoupon?.code || ""}
+                useWallet={useWallet}
+                onSuccess={() => { /* keep modal showing 'done' state */ }}
+            />
         </div>
     );
 };

@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Trash2, Users, BookOpen, FileText, Mail, Calendar, Tag, Video, BarChart3 } from "lucide-react";
+import { Plus, Trash2, Users, BookOpen, FileText, Mail, Calendar, Tag, Video, BarChart3, Wallet } from "lucide-react";
 import api, { formatApiError } from "../lib/api";
 import CouponsTab from "./admin/CouponsTab";
 import LiveClassesTab from "./admin/LiveClassesTab";
 import AnalyticsTab from "./admin/AnalyticsTab";
+import CryptoTab from "./admin/CryptoTab";
 
 const TABS = [
     { key: "analytics", label: "Analytics", icon: BarChart3 },
@@ -14,6 +15,7 @@ const TABS = [
     { key: "attendance", label: "Attendance", icon: Calendar },
     { key: "live-classes", label: "Live Classes", icon: Video },
     { key: "coupons", label: "Coupons", icon: Tag },
+    { key: "crypto", label: "Crypto", icon: Wallet },
     { key: "contacts", label: "Messages", icon: Mail },
 ];
 
@@ -53,6 +55,7 @@ const AdminDashboard = () => {
             {tab === "attendance" && <AttendanceTab />}
             {tab === "live-classes" && <LiveClassesTab />}
             {tab === "coupons" && <CouponsTab />}
+            {tab === "crypto" && <CryptoTab />}
             {tab === "contacts" && <ContactsTab />}
         </div>
     );
