@@ -83,3 +83,12 @@ android-sdk/archive
 (1).zip
 archive.zip
 archive
+-e 
+# Environment and credential files
+.env
+.env.*
+*.env
+credentials.json
+*.pem
+*.key
+.credentials
